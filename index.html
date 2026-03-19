@@ -1,0 +1,745 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>日本株ウォッチリスト</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<style>
+:root {
+  --color-background-primary: #ffffff;
+  --color-background-secondary: #f5f4f0;
+  --color-background-tertiary: #eceae3;
+  --color-background-info: #e6f1fb;
+  --color-background-danger: #fcebeb;
+  --color-background-success: #eaf3de;
+  --color-background-warning: #faeeda;
+  --color-text-primary: #1a1915;
+  --color-text-secondary: #5f5e5a;
+  --color-text-tertiary: #888780;
+  --color-text-info: #0c447c;
+  --color-text-danger: #791f1f;
+  --color-text-success: #27500a;
+  --color-text-warning: #633806;
+  --color-border-primary: rgba(26,25,21,0.4);
+  --color-border-secondary: rgba(26,25,21,0.3);
+  --color-border-tertiary: rgba(26,25,21,0.15);
+  --color-border-info: #85b7eb;
+  --color-border-warning: #fac775;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  --border-radius-md: 8px;
+  --border-radius-lg: 12px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-background-primary: #1c1b18;
+    --color-background-secondary: #28271f;
+    --color-background-tertiary: #302f25;
+    --color-background-info: #042c53;
+    --color-background-danger: #501313;
+    --color-background-success: #173404;
+    --color-background-warning: #412402;
+    --color-text-primary: #f0ece0;
+    --color-text-secondary: #b4b2a9;
+    --color-text-tertiary: #888780;
+    --color-text-info: #85b7eb;
+    --color-text-danger: #f09595;
+    --color-text-success: #97c459;
+    --color-text-warning: #ef9f27;
+    --color-border-primary: rgba(240,236,224,0.4);
+    --color-border-secondary: rgba(240,236,224,0.3);
+    --color-border-tertiary: rgba(240,236,224,0.15);
+    --color-border-info: #185fa5;
+    --color-border-warning: #854f0b;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: var(--font-sans);
+  background: var(--color-background-tertiary);
+  color: var(--color-text-primary);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+#app-root {
+  min-height: 100vh;
+  background: var(--color-background-tertiary);
+  padding: 0 0 60px;
+}
+input, select, textarea, button {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--color-text-primary);
+  background: var(--color-background-primary);
+}
+input:focus, select:focus, textarea:focus { outline: none; box-sizing: border-box; }
+button { cursor: pointer; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-border-secondary); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="app-root"></div>
+<script>
+const { useState, useEffect, useMemo, useCallback } = React;
+
+const STATUS_OPTIONS = ['watch','holding','sold','archived'];
+const ACCOUNT_OPTIONS = ['none','nisa','tokutei','old_nisa','child_nisa'];
+const SEVERITY_OPTIONS = ['high','medium','low'];
+const OPERATOR_OPTIONS = ['>=','<=','>','<','=='];
+const DEFAULT_SCORE_WEIGHTS = { dividendYield:30, pbr:20, netCashRatio:20, doe:10, changePercent:10, equityRatio:10 };
+const REC_WEIGHTS = { highDividend:25, lowPbr:20, highNetCash:20, highShare:15, dipContrarian:15, nearTargetBuy:15, holdingPenalty:-10 };
+const NC_RULES = { netCashRatio:25, pbr:1, dividendYield:3.5 };
+const DIP_RULES = { changePercent:-1.5, targetBuyPriceBuffer:1.08 };
+const HIGH_SHARE_TAGS = ['高シェア','ニッチトップ'];
+const MARKET_DIP_THRESHOLD = -1.5;
+const LS_KEY = 'watchlist_app_v2';
+
+function norm(v,min,max,inv=false){
+  if(v==null)return 0;
+  const c=Math.max(min,Math.min(max,v));
+  const n=(c-min)/(max-min);
+  return inv?1-n:n;
+}
+function calcScore(item, weights=DEFAULT_SCORE_WEIGHTS){
+  const m=item.metrics||{}, f=item.fundamentals||{};
+  const factors={
+    dividendYield:norm(m.dividendYield,0,6),
+    pbr:norm(m.pbr,0.3,3,true),
+    netCashRatio:norm(f.netCashRatio,0,60),
+    doe:norm(f.doe,0,6),
+    changePercent:norm(m.changePercent,-5,5,true),
+    equityRatio:norm(f.equityRatio,20,80),
+  };
+  const total=Object.values(weights).reduce((a,b)=>a+b,0);
+  if(!total)return 0;
+  let s=0;
+  for(const[k,v]of Object.entries(factors)) if(weights[k]!=null) s+=v*weights[k];
+  return Math.round(s/total*100);
+}
+
+function avgMarketChange(items){
+  const v=items.filter(i=>i.metrics?.changePercent!=null);
+  if(!v.length)return 0;
+  return v.reduce((s,i)=>s+(i.metrics.changePercent||0),0)/v.length;
+}
+function effectiveMode(mode,items){
+  if(mode!=='auto')return mode;
+  return avgMarketChange(items)<=MARKET_DIP_THRESHOLD?'dip':'normal';
+}
+function ncCandidates(items){
+  return items.filter(i=>i.status!=='sold'&&i.status!=='archived')
+    .filter(i=>(i.fundamentals?.netCashRatio||0)>=NC_RULES.netCashRatio&&(i.metrics?.pbr||99)<=NC_RULES.pbr&&(i.metrics?.dividendYield||0)>=NC_RULES.dividendYield)
+    .map(i=>({item:i,reason:`NC比率 ${i.fundamentals?.netCashRatio?.toFixed(0)}% / PBR ${i.metrics?.pbr?.toFixed(2)} / 利回り ${i.metrics?.dividendYield?.toFixed(2)}%`}))
+    .sort((a,b)=>(b.item.fundamentals?.netCashRatio||0)-(a.item.fundamentals?.netCashRatio||0));
+}
+function highShareCandidates(items){
+  return items.filter(i=>i.status!=='sold'&&i.status!=='archived')
+    .filter(i=>(i.tags||[]).some(t=>HIGH_SHARE_TAGS.includes(t)))
+    .map(i=>({item:i,reason:`タグ: ${(i.tags||[]).filter(t=>HIGH_SHARE_TAGS.includes(t)).join('/')} / スコア ${calcScore(i)}`}))
+    .sort((a,b)=>calcScore(b.item)-calcScore(a.item));
+}
+function dipCandidates(items,mode){
+  if(mode!=='dip')return[];
+  return items.filter(i=>i.status!=='sold'&&i.status!=='archived')
+    .filter(i=>{const m=i.metrics||{};return(m.changePercent||0)<=DIP_RULES.changePercent&&(!i.targetBuyPrice||(m.price||0)<=i.targetBuyPrice*DIP_RULES.targetBuyPriceBuffer);})
+    .map(i=>{const m=i.metrics||{};const d=i.targetBuyPrice?((m.price-i.targetBuyPrice)/i.targetBuyPrice*100).toFixed(1):null;
+      return{item:i,reason:`下落モード / 前日比 ${m.changePercent?.toFixed(1)}%${d!=null?` / 買値差 +${d}%`:''}`};})
+    .sort((a,b)=>(a.item.metrics?.changePercent||0)-(b.item.metrics?.changePercent||0));
+}
+function aiRecs(items,mode){
+  return items.filter(i=>i.status!=='sold'&&i.status!=='archived')
+    .map(i=>{const m=i.metrics||{},f=i.fundamentals||{};let s=0;const r=[];
+      if((m.dividendYield||0)>=4){s+=REC_WEIGHTS.highDividend;r.push(`配当${m.dividendYield?.toFixed(2)}%`);}
+      if((m.pbr||99)<=0.8){s+=REC_WEIGHTS.lowPbr;r.push(`PBR${m.pbr?.toFixed(2)}`);}
+      if((f.netCashRatio||0)>=25){s+=REC_WEIGHTS.highNetCash;r.push(`NC${f.netCashRatio?.toFixed(0)}%`);}
+      if((i.tags||[]).some(t=>HIGH_SHARE_TAGS.includes(t))){s+=REC_WEIGHTS.highShare;r.push(`高シェア`);}
+      if(mode==='dip'&&(m.changePercent||0)<=DIP_RULES.changePercent){s+=REC_WEIGHTS.dipContrarian;r.push(`逆張り`);}
+      if(i.targetBuyPrice&&m.price&&m.price<=i.targetBuyPrice*1.05){s+=REC_WEIGHTS.nearTargetBuy;r.push(`買値接近`);}
+      if(i.status==='holding') s+=REC_WEIGHTS.holdingPenalty;
+      return{item:i,score:s,reason:r.join(' / ')||'条件なし'};})
+    .filter(r=>r.score>0).sort((a,b)=>b.score-a.score).slice(0,10);
+}
+
+function parseCSVLine(line){
+  const r=[];let cur='',inQ=false;
+  for(let i=0;i<line.length;i++){const c=line[i];
+    if(c==='"'){if(inQ&&line[i+1]==='"'){cur+='"';i++;}else{inQ=!inQ;}}
+    else if(c===','&&!inQ){r.push(cur);cur='';}else cur+=c;}
+  r.push(cur);return r;
+}
+function parseCSV(text){
+  const lines=text.trim().split('\n');
+  if(lines.length<2)return{data:[],errors:['データが不足']};
+  const headers=lines[0].split(',').map(h=>h.trim().replace(/^"|"$/g,''));
+  const errors=[],data=[];
+  for(let i=1;i<lines.length;i++){
+    const vals=parseCSVLine(lines[i]);
+    if(!vals.length)continue;
+    const row={};headers.forEach((h,idx)=>{row[h]=vals[idx]?.trim()||'';});
+    if(!row.ticker){errors.push(`行${i+1}: ticker必須`);continue;}
+    data.push(row);
+  }
+  return{data,errors};
+}
+function csvToItem(row){
+  const id=`csv_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return{id,ticker:row.ticker||'',companyName:row.companyName||'',
+    status:STATUS_OPTIONS.includes(row.status)?row.status:'watch',
+    accountType:ACCOUNT_OPTIONS.includes(row.accountType)?row.accountType:'none',
+    memo:row.memo||'',buyReason:row.buyReason||'',sellRule:row.sellRule||'',
+    concerns:row.concerns||'',nextCheckPoint:row.nextCheckPoint||'',
+    lastDecisionDate:row.lastDecisionDate||'',
+    targetBuyPrice:row.targetBuyPrice?+row.targetBuyPrice:null,
+    fallbackBuyPrice:row.fallbackBuyPrice?+row.fallbackBuyPrice:null,
+    targetAllocation:row.targetAllocation?+row.targetAllocation:null,
+    tags:row.tags?row.tags.split(';').filter(Boolean):[],
+    metrics:{price:row.price?+row.price:null,changePercent:row.changePercent?+row.changePercent:null,per:row.per?+row.per:null,pbr:row.pbr?+row.pbr:null,dividendYield:row.dividendYield?+row.dividendYield:null,score:null,lastUpdatedAt:null,source:'csv',fetchStatus:'manual'},
+    fundamentals:{equityRatio:row.equityRatio?+row.equityRatio:null,payoutRatio:row.payoutRatio?+row.payoutRatio:null,doe:row.doe?+row.doe:null,netCashRatio:row.netCashRatio?+row.netCashRatio:null,updatedAt:null},
+    holdings:{quantity:row.quantity?+row.quantity:null,averageCost:row.averageCost?+row.averageCost:null,purchaseDate:row.purchaseDate||null},
+  };
+}
+function exportCSV(items){
+  const H=['ticker','companyName','status','accountType','memo','buyReason','sellRule','tags','price','changePercent','per','pbr','dividendYield','score','equityRatio','payoutRatio','doe','netCashRatio','quantity','averageCost'];
+  const rows=items.map(item=>{const m=item.metrics||{},f=item.fundamentals||{},h=item.holdings||{};
+    return[item.ticker,item.companyName,item.status,item.accountType,item.memo,item.buyReason,item.sellRule,(item.tags||[]).join(';'),
+      m.price,m.changePercent,m.per,m.pbr,m.dividendYield,m.score,f.equityRatio,f.payoutRatio,f.doe,f.netCashRatio,h.quantity,h.averageCost]
+      .map(v=>v==null?'':String(v).includes(',')||String(v).includes('"')?`"${String(v).replace(/"/g,'""')}"`:String(v)).join(',');});
+  return[H.join(','),...rows].join('\n');
+}
+
+function getField(item,field){
+  const m=item.metrics||{},f=item.fundamentals||{};
+  const map={price:m.price,changePercent:m.changePercent,per:m.per,pbr:m.pbr,dividendYield:m.dividendYield,score:m.score,equityRatio:f.equityRatio,payoutRatio:f.payoutRatio,doe:f.doe,netCashRatio:f.netCashRatio,targetBuyPrice:item.targetBuyPrice};
+  return map[field]??null;
+}
+function evalOp(v,op,t){if(op==='>=')return v>=t;if(op==='<=')return v<=t;if(op==='>')return v>t;if(op==='<')return v<t;if(op==='==')return v===t;return false;}
+function evalRules(rules,items){
+  const events=[],now=Date.now();
+  for(const rule of rules.filter(r=>r.enabled)){
+    const targets=items.filter(item=>{
+      if(rule.scopeType==='item')return item.id===rule.scopeValue;
+      if(rule.scopeType==='tag')return(item.tags||[]).includes(rule.scopeValue);
+      return true;
+    });
+    for(const item of targets){
+      const v=getField(item,rule.field);if(v==null)continue;
+      const t=rule.thresholdMode==='target_buy_price'&&item.targetBuyPrice?item.targetBuyPrice*(rule.threshold/100):rule.threshold;
+      if(!evalOp(v,rule.operator,t))continue;
+      const coolMs=(rule.cooldownHours||24)*3600000;
+      if(rule.lastTriggeredAt&&now-rule.lastTriggeredAt<coolMs)continue;
+      events.push({id:`evt_${now}_${Math.random().toString(36).slice(2)}`,ruleId:rule.id,ruleName:rule.name,itemId:item.id,ticker:item.ticker,companyName:item.companyName,field:rule.field,value:v,threshold:t,operator:rule.operator,severity:rule.severity,triggeredAt:now,read:false});
+    }
+  }
+  return events;
+}
+
+const fmt={
+  price:v=>v!=null?`¥${Number(v).toLocaleString('ja-JP')}`:'-',
+  pct:v=>v!=null?`${Number(v).toFixed(2)}%`:'-',
+  n2:v=>v!=null?Number(v).toFixed(2):'-',
+  chg:v=>{if(v==null)return'-';const n=Number(v);return`${n>=0?'+':''}${n.toFixed(2)}%`;},
+};
+const statusLbl={watch:'監視',holding:'保有',sold:'売却',archived:'アーカイブ'};
+const acctLbl={none:'なし',nisa:'NISA',tokutei:'特定',old_nisa:'旧NISA',child_nisa:'ジュニアNISA'};
+const sevLbl={high:'高',medium:'中',low:'低'};
+
+const BADGE_MAP={
+  gray:{bg:'var(--color-background-secondary)',c:'var(--color-text-secondary)'},
+  blue:{bg:'#E6F1FB',c:'#0C447C'},
+  green:{bg:'#EAF3DE',c:'#27500A'},
+  amber:{bg:'#FAEEDA',c:'#633806'},
+  red:{bg:'#FCEBEB',c:'#791F1F'},
+  teal:{bg:'#E1F5EE',c:'#085041'},
+};
+function Badge({color='gray',children}){
+  const b=BADGE_MAP[color]||BADGE_MAP.gray;
+  return React.createElement('span',{style:{display:'inline-block',padding:'2px 7px',borderRadius:999,fontSize:11,fontWeight:500,background:b.bg,color:b.c}},children);
+}
+function StatusBadge({status}){
+  const m={watch:'blue',holding:'green',sold:'gray',archived:'gray'};
+  return React.createElement(Badge,{color:m[status]||'gray'},statusLbl[status]||status);
+}
+function SevBadge({severity}){
+  const m={high:'red',medium:'amber',low:'gray'};
+  return React.createElement(Badge,{color:m[severity]||'gray'},sevLbl[severity]||severity);
+}
+function ChangeText({value}){
+  if(value==null)return React.createElement('span',{style:{color:'var(--color-text-tertiary)'}},'-');
+  const n=Number(value);
+  const color=n>0?'#1D9E75':n<0?'#A32D2D':'var(--color-text-secondary)';
+  return React.createElement('span',{style:{color,fontWeight:500}},fmt.chg(n));
+}
+function ScoreBar({score}){
+  if(score==null)return null;
+  const pct=Math.min(100,Math.max(0,score));
+  const color=pct>=70?'#1D9E75':pct>=50?'#BA7517':'#E24B4A';
+  return React.createElement('div',{style:{display:'flex',alignItems:'center',gap:5}},
+    React.createElement('div',{style:{flex:1,height:3,background:'var(--color-background-secondary)',borderRadius:2}},
+      React.createElement('div',{style:{width:`${pct}%`,height:'100%',background:color,borderRadius:2}})),
+    React.createElement('span',{style:{fontSize:11,color:'var(--color-text-secondary)',minWidth:24}},Math.round(pct)));
+}
+function EmptyState({msg}){
+  return React.createElement('div',{style:{textAlign:'center',padding:'20px 10px',color:'var(--color-text-tertiary)',fontSize:12}},msg);
+}
+
+const S={
+  card:{background:'var(--color-background-primary)',border:'0.5px solid var(--color-border-tertiary)',borderRadius:'var(--border-radius-lg)',padding:'14px 16px',marginBottom:'12px'},
+  cardTitle:{fontSize:13,fontWeight:500,color:'var(--color-text-secondary)',marginBottom:10,letterSpacing:'0.02em'},
+  row:{display:'grid',gridTemplateColumns:'110px 1fr',gap:8,alignItems:'center',marginBottom:8},
+  lbl:{fontSize:12,color:'var(--color-text-secondary)',fontWeight:500},
+  inp:{width:'100%',padding:'5px 8px',borderRadius:'var(--border-radius-md)',border:'0.5px solid var(--color-border-secondary)',background:'var(--color-background-primary)',color:'var(--color-text-primary)',fontSize:12,boxSizing:'border-box'},
+  sel:{padding:'5px 8px',borderRadius:'var(--border-radius-md)',border:'0.5px solid var(--color-border-secondary)',background:'var(--color-background-primary)',color:'var(--color-text-primary)',fontSize:12},
+  sub:{background:'var(--color-background-secondary)',borderRadius:'var(--border-radius-md)',padding:'8px 10px',marginBottom:6,fontSize:12},
+  th:{textAlign:'left',padding:'5px 8px',borderBottom:'0.5px solid var(--color-border-secondary)',color:'var(--color-text-secondary)',fontWeight:500,fontSize:11,whiteSpace:'nowrap'},
+  td:{padding:'5px 8px',borderBottom:'0.5px solid var(--color-border-tertiary)',color:'var(--color-text-primary)',fontSize:12},
+};
+function btn(v='default'){
+  return{padding:'5px 12px',borderRadius:'var(--border-radius-md)',border:`0.5px solid ${v==='primary'?'#378ADD':v==='danger'?'#A32D2D':'var(--color-border-secondary)'}`,background:v==='primary'?'#378ADD':v==='danger'?'#FCEBEB':'transparent',color:v==='primary'?'#fff':v==='danger'?'#A32D2D':'var(--color-text-primary)',fontSize:12,cursor:'pointer',fontWeight:400};
+}
+function Card({title,children,extraStyle}){
+  return React.createElement('div',{style:{...S.card,...extraStyle}},title&&React.createElement('div',{style:S.cardTitle},title),children);
+}
+function TwoCol({left,right}){
+  return React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1.2fr 0.8fr',gap:14,alignItems:'start'}},
+    React.createElement('div',null,left),React.createElement('div',null,right));
+}
+function FieldRow({label,children}){
+  return React.createElement('div',{style:S.row},
+    React.createElement('div',{style:S.lbl},label),React.createElement('div',null,children));
+}
+
+const SAMPLE_ITEMS=[
+  {id:'s1',ticker:'7427',companyName:'エコートレーディング',status:'watch',accountType:'tokutei',memo:'ネットキャッシュ比率高水準',buyReason:'NC比率高・PBR低・配当安定',sellRule:'PBR1.5超',concerns:'流動性低め',nextCheckPoint:'次回決算',lastDecisionDate:'2025-12-01',targetBuyPrice:2800,fallbackBuyPrice:2600,targetAllocation:3,tags:['バリュー','ネットキャッシュ','小型'],metrics:{price:2850,changePercent:-0.8,per:8.5,pbr:0.61,dividendYield:5.14,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:72,payoutRatio:45,doe:3.1,netCashRatio:38,updatedAt:null},holdings:{quantity:null,averageCost:null,purchaseDate:null}},
+  {id:'s2',ticker:'5280',companyName:'ヨシコン',status:'watch',accountType:'nisa',memo:'地方ゼネコン・土地資産多め',buyReason:'資産バリュー・配当維持',sellRule:'PBR0.8超',concerns:'公共工事依存',nextCheckPoint:'年度末業績',lastDecisionDate:'2025-11-01',targetBuyPrice:1800,fallbackBuyPrice:1650,targetAllocation:2,tags:['バリュー','ゼネコン'],metrics:{price:1750,changePercent:-1.8,per:7.2,pbr:0.72,dividendYield:4.2,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:58,payoutRatio:32,doe:3.0,netCashRatio:28,updatedAt:null},holdings:{quantity:null,averageCost:null,purchaseDate:null}},
+  {id:'s3',ticker:'7521',companyName:'ムサシ',status:'watch',accountType:'tokutei',memo:'選挙機器シェア首位',buyReason:'独占的市場地位',sellRule:'競合参入',concerns:'選挙依存',nextCheckPoint:'次回選挙年',lastDecisionDate:'2025-10-15',targetBuyPrice:3200,fallbackBuyPrice:2900,targetAllocation:3,tags:['高シェア','ニッチトップ','バリュー'],metrics:{price:3350,changePercent:-0.5,per:9.1,pbr:0.88,dividendYield:3.8,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:68,payoutRatio:35,doe:3.3,netCashRatio:32,updatedAt:null},holdings:{quantity:null,averageCost:null,purchaseDate:null}},
+  {id:'s4',ticker:'1605',companyName:'INPEX',status:'holding',accountType:'nisa',memo:'NISA保有・含み益あり',buyReason:'高配当・資源価格上昇',sellRule:'原油50ドル割れ継続',concerns:'原油価格依存',nextCheckPoint:'原油動向',lastDecisionDate:'2025-06-01',targetBuyPrice:1600,fallbackBuyPrice:1500,targetAllocation:5,tags:['高配当','資源','NISA'],metrics:{price:2050,changePercent:0.5,per:7.8,pbr:0.95,dividendYield:4.5,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:55,payoutRatio:36,doe:4.3,netCashRatio:15,updatedAt:null},holdings:{quantity:200,averageCost:1450,purchaseDate:'2024-03-15'}},
+  {id:'s5',ticker:'2914',companyName:'JT（日本たばこ産業）',status:'watch',accountType:'tokutei',memo:'高配当株の代表格',buyReason:'安定高配当・グローバル展開',sellRule:'配当減配時',concerns:'国内市場縮小',nextCheckPoint:'配当発表',lastDecisionDate:'2025-09-01',targetBuyPrice:3600,fallbackBuyPrice:3400,targetAllocation:4,tags:['高配当','大型'],metrics:{price:3750,changePercent:0.2,per:12.5,pbr:1.2,dividendYield:5.8,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:48,payoutRatio:75,doe:6.9,netCashRatio:8,updatedAt:null},holdings:{quantity:null,averageCost:null,purchaseDate:null}},
+  {id:'s6',ticker:'8697',companyName:'JPX（日本取引所）',status:'holding',accountType:'tokutei',memo:'取引所ビジネス・市場独占',buyReason:'収益安定性・市場独占',sellRule:'競合取引所台頭',concerns:'市場低迷リスク',nextCheckPoint:'市場売買代金動向',lastDecisionDate:'2025-07-01',targetBuyPrice:2800,fallbackBuyPrice:2500,targetAllocation:5,tags:['高シェア','金融','大型'],metrics:{price:3200,changePercent:-2.1,per:18.5,pbr:3.2,dividendYield:3.1,score:null,lastUpdatedAt:null,source:'manual',fetchStatus:'manual'},fundamentals:{equityRatio:40,payoutRatio:55,doe:9.9,netCashRatio:12,updatedAt:null},holdings:{quantity:100,averageCost:2600,purchaseDate:'2024-06-20'}},
+];
+const SAMPLE_RULES=[
+  {id:'r1',name:'想定買値到達',scopeType:'all',scopeValue:'',field:'price',operator:'<=',threshold:100,thresholdMode:'target_buy_price',logicalGroup:'',severity:'high',enabled:true,cooldownHours:24,lastTriggeredAt:null,channelInApp:true,channelEmail:false},
+  {id:'r2',name:'大幅下落 (-3%以上)',scopeType:'all',scopeValue:'',field:'changePercent',operator:'<=',threshold:-3,thresholdMode:'fixed',logicalGroup:'',severity:'high',enabled:true,cooldownHours:24,lastTriggeredAt:null,channelInApp:true,channelEmail:false},
+  {id:'r3',name:'高配当銘柄フィルタ (5%超)',scopeType:'all',scopeValue:'',field:'dividendYield',operator:'>=',threshold:5,thresholdMode:'fixed',logicalGroup:'',severity:'medium',enabled:true,cooldownHours:48,lastTriggeredAt:null,channelInApp:true,channelEmail:false},
+];
+const SAMPLE_LOGS=[
+  {id:'l1',type:'info',message:'アプリ起動。サンプルデータ読み込み完了',timestamp:Date.now()-5000},
+  {id:'l2',type:'info',message:'スコア計算完了 (6銘柄)',timestamp:Date.now()-4000},
+];
+
+function SummaryBar({items,notifs}){
+  const watching=items.filter(i=>i.status==='watch').length;
+  const holding=items.filter(i=>i.status==='holding').length;
+  const unread=notifs.filter(n=>!n.read).length;
+  const avg=items.length?Math.round(items.reduce((s,i)=>s+calcScore(i),0)/items.length):0;
+  const near=items.filter(i=>i.targetBuyPrice&&i.metrics?.price&&i.metrics.price<=i.targetBuyPrice*1.05).length;
+  const stats=[['監視',watching],['保有',holding],['未読通知',unread],['平均スコア',avg],['買値接近',near]];
+  return React.createElement('div',{style:{display:'flex',gap:8,paddingBottom:14,marginBottom:14,borderBottom:'0.5px solid var(--color-border-tertiary)'}},
+    stats.map(([l,v])=>React.createElement('div',{key:l,style:{flex:1,background:'var(--color-background-secondary)',borderRadius:'var(--border-radius-md)',padding:'6px 10px',textAlign:'center'}},
+      React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},l),
+      React.createElement('div',{style:{fontSize:20,fontWeight:500,lineHeight:1.3}},v))));
+}
+
+function HomeTab({items,notifs,logs,onTabChange}){
+  const scored=useMemo(()=>[...items].sort((a,b)=>calcScore(b)-calcScore(a)),[items]);
+  const near=items.filter(i=>i.targetBuyPrice&&i.metrics?.price&&i.metrics.price<=i.targetBuyPrice*1.05);
+  const unread=notifs.filter(n=>!n.read);
+  const mode=avgMarketChange(items)<=MARKET_DIP_THRESHOLD?'dip':'normal';
+  const recs=useMemo(()=>aiRecs(items,mode),[items,mode]);
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,{title:'高スコア銘柄 TOP5'},
+        scored.length?React.createElement('div',{style:{overflowX:'auto'}},
+          React.createElement('table',{style:{width:'100%',borderCollapse:'collapse',fontSize:12}},
+            React.createElement('thead',null,React.createElement('tr',null,['銘柄','現値','前日比','スコア','状態'].map(h=>React.createElement('th',{key:h,style:S.th},h)))),
+            React.createElement('tbody',null,scored.slice(0,5).map(item=>
+              React.createElement('tr',{key:item.id},
+                React.createElement('td',{style:S.td},React.createElement('div',{style:{fontWeight:500}},item.ticker),React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},item.companyName)),
+                React.createElement('td',{style:S.td},fmt.price(item.metrics?.price)),
+                React.createElement('td',{style:S.td},React.createElement(ChangeText,{value:item.metrics?.changePercent})),
+                React.createElement('td',{style:{...S.td,minWidth:80}},React.createElement(ScoreBar,{score:calcScore(item)})),
+                React.createElement('td',{style:S.td},React.createElement(StatusBadge,{status:item.status}))
+              )
+            )))):React.createElement(EmptyState,{msg:'銘柄データなし'})),
+      React.createElement(Card,{title:'おすすめ速報'},
+        recs.slice(0,3).map(r=>React.createElement('div',{key:r.item.id,style:{...S.sub,display:'flex',justifyContent:'space-between',alignItems:'center'}},
+          React.createElement('div',null,React.createElement('span',{style:{fontWeight:500}},r.item.ticker),React.createElement('span',{style:{color:'var(--color-text-secondary)',marginLeft:6,fontSize:11}},r.item.companyName),React.createElement('div',{style:{color:'var(--color-text-tertiary)',fontSize:10,marginTop:2}},r.reason)),
+          React.createElement(Badge,{color:'teal'},`${r.score}pt`))),
+        recs.length===0&&React.createElement(EmptyState,{msg:'おすすめ候補なし'}),
+        React.createElement('button',{style:{...btn(),fontSize:11,marginTop:6},onClick:()=>onTabChange('recommend')},'おすすめ一覧を見る →'))),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'想定買値接近銘柄'},
+        near.length?near.map(item=>{const d=((item.metrics.price-item.targetBuyPrice)/item.targetBuyPrice*100).toFixed(1);
+          return React.createElement('div',{key:item.id,style:{...S.sub,marginBottom:6}},
+            React.createElement('div',{style:{display:'flex',justifyContent:'space-between'}},React.createElement('span',{style:{fontWeight:500,fontSize:12}},`${item.ticker} ${item.companyName}`),React.createElement(Badge,{color:'amber'},`+${d}%`)),
+            React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)',marginTop:3}},`現値 ${fmt.price(item.metrics.price)} / 買値 ${fmt.price(item.targetBuyPrice)}`));}):React.createElement(EmptyState,{msg:'接近銘柄なし'})),
+      unread.length>0&&React.createElement(Card,{title:`未読通知 ${unread.length}件`,extraStyle:{border:'0.5px solid var(--color-border-warning)'}},
+        unread.slice(0,3).map(n=>React.createElement('div',{key:n.id,style:{...S.sub,marginBottom:4}},
+          React.createElement('div',{style:{display:'flex',gap:5,alignItems:'center'}},React.createElement(SevBadge,{severity:n.severity}),React.createElement('span',{style:{fontSize:12}},`${n.ticker} ${n.ruleName}`)))),
+        React.createElement('button',{style:{...btn(),fontSize:11,marginTop:4},onClick:()=>onTabChange('alerts')},'通知一覧 →')),
+      React.createElement(Card,{title:'最新ジョブログ'},
+        logs.slice(0,5).map(log=>React.createElement('div',{key:log.id,style:{fontSize:11,padding:'4px 0',borderBottom:'0.5px solid var(--color-border-tertiary)',display:'flex',gap:6,alignItems:'center'}},
+          React.createElement(Badge,{color:log.type==='warning'?'amber':log.type==='error'?'red':'gray'},log.type),
+          React.createElement('span',{style:{color:'var(--color-text-primary)',fontSize:11}},log.message))),
+        logs.length===0&&React.createElement(EmptyState,{msg:'ログなし'})))});
+}
+
+function WatchlistTab({items,alertRules,onItemsChange,onRulesChange}){
+  const [filter,setFilter]=useState('all');
+  const [search,setSearch]=useState('');
+  const [selId,setSelId]=useState(null);
+  const [showAdd,setShowAdd]=useState(false);
+  const [newItem,setNewItem]=useState({ticker:'',companyName:'',status:'watch',accountType:'none',tags:''});
+  const filtered=useMemo(()=>items.filter(i=>{
+    if(filter!=='all'&&i.status!==filter)return false;
+    if(search){const q=search.toLowerCase();return i.ticker.includes(q)||i.companyName.toLowerCase().includes(q)||(i.tags||[]).some(t=>t.includes(q));}
+    return true;
+  }),[items,filter,search]);
+  const selected=items.find(i=>i.id===selId);
+  function addItem(){
+    if(!newItem.ticker)return;
+    const item=csvToItem({...newItem});
+    item.tags=newItem.tags?newItem.tags.split(',').map(t=>t.trim()).filter(Boolean):[];
+    onItemsChange([...items,item]);
+    setNewItem({ticker:'',companyName:'',status:'watch',accountType:'none',tags:''});
+    setShowAdd(false);setSelId(item.id);
+  }
+  function updateField(id,path,value){
+    onItemsChange(items.map(item=>{
+      if(item.id!==id)return item;
+      const parts=path.split('.');
+      if(parts.length===1)return{...item,[path]:value};
+      return{...item,[parts[0]]:{...(item[parts[0]]||{}),[parts[1]]:value}};
+    }));
+  }
+  const views=[{l:'全銘柄',f:'all'},{l:'監視中',f:'watch'},{l:'保有中',f:'holding'},{l:'売却',f:'sold'}];
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,{title:'ビュー'},
+        React.createElement('div',{style:{display:'flex',gap:5,flexWrap:'wrap'}},views.map(v=>React.createElement('button',{key:v.f,style:{...btn(filter===v.f?'primary':'default'),fontSize:11},onClick:()=>setFilter(v.f)},v.l)))),
+      React.createElement(Card,null,
+        React.createElement('div',{style:{display:'flex',gap:6,marginBottom:8}},
+          React.createElement('input',{style:S.inp,placeholder:'コード・社名・タグ検索',value:search,onChange:e=>setSearch(e.target.value)}),
+          React.createElement('button',{style:btn('primary'),onClick:()=>setShowAdd(!showAdd)},'+ 追加')),
+        showAdd&&React.createElement('div',{style:{...S.sub,background:'var(--color-background-info)',marginBottom:8}},
+          React.createElement('div',{style:{display:'grid',gridTemplateColumns:'1fr 2fr 1fr 1fr',gap:5,marginBottom:5}},
+            React.createElement('input',{style:S.inp,placeholder:'コード*',value:newItem.ticker,onChange:e=>setNewItem({...newItem,ticker:e.target.value})}),
+            React.createElement('input',{style:S.inp,placeholder:'会社名',value:newItem.companyName,onChange:e=>setNewItem({...newItem,companyName:e.target.value})}),
+            React.createElement('select',{style:S.sel,value:newItem.status,onChange:e=>setNewItem({...newItem,status:e.target.value})},STATUS_OPTIONS.map(s=>React.createElement('option',{key:s,value:s},statusLbl[s]||s))),
+            React.createElement('select',{style:S.sel,value:newItem.accountType,onChange:e=>setNewItem({...newItem,accountType:e.target.value})},ACCOUNT_OPTIONS.map(a=>React.createElement('option',{key:a,value:a},acctLbl[a]||a)))),
+          React.createElement('input',{style:{...S.inp,marginBottom:5},placeholder:'タグ(カンマ区切り)',value:newItem.tags,onChange:e=>setNewItem({...newItem,tags:e.target.value})}),
+          React.createElement('div',{style:{display:'flex',gap:5}},React.createElement('button',{style:btn('primary'),onClick:addItem},'追加'),React.createElement('button',{style:btn(),onClick:()=>setShowAdd(false)},'キャンセル'))),
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:4}},`${filtered.length}件`),
+        React.createElement('div',{style:{overflowX:'auto'}},
+          React.createElement('table',{style:{width:'100%',borderCollapse:'collapse',fontSize:12}},
+            React.createElement('thead',null,React.createElement('tr',null,['銘柄','状態','現値','前日比','配当%','PBR','スコア',''].map(h=>React.createElement('th',{key:h,style:S.th},h)))),
+            React.createElement('tbody',null,filtered.map(item=>{
+              const isSel=item.id===selId;
+              return React.createElement('tr',{key:item.id,onClick:()=>setSelId(item.id===selId?null:item.id),style:{cursor:'pointer',background:isSel?'var(--color-background-info)':undefined}},
+                React.createElement('td',{style:S.td},React.createElement('div',{style:{fontWeight:500}},item.ticker),React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},item.companyName)),
+                React.createElement('td',{style:S.td},React.createElement(StatusBadge,{status:item.status})),
+                React.createElement('td',{style:S.td},fmt.price(item.metrics?.price)),
+                React.createElement('td',{style:S.td},React.createElement(ChangeText,{value:item.metrics?.changePercent})),
+                React.createElement('td',{style:S.td},fmt.pct(item.metrics?.dividendYield)),
+                React.createElement('td',{style:S.td},fmt.n2(item.metrics?.pbr)),
+                React.createElement('td',{style:{...S.td,minWidth:80}},React.createElement(ScoreBar,{score:calcScore(item)})),
+                React.createElement('td',{style:S.td},React.createElement('button',{style:{...btn('danger'),padding:'2px 7px',fontSize:10},onClick:e=>{e.stopPropagation();if(confirm('削除?')){onItemsChange(items.filter(i=>i.id!==item.id));if(selId===item.id)setSelId(null);}}},'削除')));}))),
+          filtered.length===0&&React.createElement(EmptyState,{msg:'銘柄なし'})))),
+    right:React.createElement('div',null,selected?React.createElement(ItemDetail,{item:selected,onUpdate:updateField,alertRules,onRulesChange}):React.createElement(Card,null,React.createElement(EmptyState,{msg:'左から銘柄を選択'})))});
+}
+
+function ItemDetail({item,onUpdate,alertRules,onRulesChange}){
+  const [tab,setTab]=useState('info');
+  const tabs=[{id:'info',l:'基本'},{id:'metrics',l:'指標'},{id:'holdings',l:'保有'},{id:'rules',l:'通知'}];
+  const itemRules=alertRules.filter(r=>r.scopeType==='all'||(r.scopeType==='item'&&r.scopeValue===item.id)||(r.scopeType==='tag'&&(item.tags||[]).includes(r.scopeValue)));
+  function up(path,value){onUpdate(item.id,path,value);}
+  function getV(path){return path.split('.').reduce((o,k)=>o?.[k],item)||'';}
+  return React.createElement(Card,{title:`${item.ticker} ${item.companyName}`},
+    React.createElement('div',{style:{display:'flex',gap:4,marginBottom:10}},tabs.map(t=>React.createElement('button',{key:t.id,style:{...btn(tab===t.id?'primary':'default'),fontSize:11,padding:'4px 10px'},onClick:()=>setTab(t.id)},t.l))),
+    tab==='info'&&React.createElement('div',null,
+      React.createElement(FieldRow,{label:'状態'},React.createElement('select',{style:S.sel,value:item.status,onChange:e=>up('status',e.target.value)},STATUS_OPTIONS.map(s=>React.createElement('option',{key:s,value:s},statusLbl[s]||s)))),
+      React.createElement(FieldRow,{label:'口座'},React.createElement('select',{style:S.sel,value:item.accountType,onChange:e=>up('accountType',e.target.value)},ACCOUNT_OPTIONS.map(a=>React.createElement('option',{key:a,value:a},acctLbl[a]||a)))),
+      React.createElement(FieldRow,{label:'タグ'},React.createElement('input',{style:S.inp,value:(item.tags||[]).join(', '),onChange:e=>up('tags',e.target.value.split(',').map(t=>t.trim()).filter(Boolean))})),
+      React.createElement(FieldRow,{label:'想定買値'},React.createElement('input',{style:S.inp,type:'number',value:item.targetBuyPrice||'',onChange:e=>up('targetBuyPrice',e.target.value?+e.target.value:null)})),
+      React.createElement(FieldRow,{label:'打診買値'},React.createElement('input',{style:S.inp,type:'number',value:item.fallbackBuyPrice||'',onChange:e=>up('fallbackBuyPrice',e.target.value?+e.target.value:null)})),
+      React.createElement(FieldRow,{label:'目標比率%'},React.createElement('input',{style:S.inp,type:'number',value:item.targetAllocation||'',onChange:e=>up('targetAllocation',e.target.value?+e.target.value:null)})),
+      React.createElement(FieldRow,{label:'買い理由'},React.createElement('textarea',{style:{...S.inp,minHeight:44,resize:'vertical'},value:item.buyReason||'',onChange:e=>up('buyReason',e.target.value)})),
+      React.createElement(FieldRow,{label:'売却ルール'},React.createElement('textarea',{style:{...S.inp,minHeight:36,resize:'vertical'},value:item.sellRule||'',onChange:e=>up('sellRule',e.target.value)})),
+      React.createElement(FieldRow,{label:'懸念点'},React.createElement('textarea',{style:{...S.inp,minHeight:36,resize:'vertical'},value:item.concerns||'',onChange:e=>up('concerns',e.target.value)})),
+      React.createElement(FieldRow,{label:'メモ'},React.createElement('textarea',{style:{...S.inp,minHeight:36,resize:'vertical'},value:item.memo||'',onChange:e=>up('memo',e.target.value)}))),
+    tab==='metrics'&&React.createElement('div',null,
+      [['現値','metrics.price'],['前日比%','metrics.changePercent'],['PER','metrics.per'],['PBR','metrics.pbr'],['配当利回り%','metrics.dividendYield'],['自己資本比率%','fundamentals.equityRatio'],['配当性向%','fundamentals.payoutRatio'],['DOE%','fundamentals.doe'],['NC比率%','fundamentals.netCashRatio']].map(([label,path])=>
+        React.createElement(FieldRow,{key:path,label},React.createElement('input',{style:S.inp,type:'number',value:getV(path),onChange:e=>up(path,e.target.value?+e.target.value:null)}))),
+      React.createElement('div',{style:{...S.sub,marginTop:8}},React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:4}},'算出スコア'),React.createElement(ScoreBar,{score:calcScore(item)}))),
+    tab==='holdings'&&React.createElement('div',null,
+      React.createElement(FieldRow,{label:'保有数量'},React.createElement('input',{style:S.inp,type:'number',value:getV('holdings.quantity'),onChange:e=>up('holdings.quantity',e.target.value?+e.target.value:null)})),
+      React.createElement(FieldRow,{label:'平均取得単価'},React.createElement('input',{style:S.inp,type:'number',value:getV('holdings.averageCost'),onChange:e=>up('holdings.averageCost',e.target.value?+e.target.value:null)})),
+      React.createElement(FieldRow,{label:'購入日'},React.createElement('input',{style:S.inp,type:'date',value:getV('holdings.purchaseDate'),onChange:e=>up('holdings.purchaseDate',e.target.value||null)})),
+      item.holdings?.quantity&&item.holdings?.averageCost&&item.metrics?.price&&React.createElement('div',{style:S.sub},(()=>{const g=(item.metrics.price-item.holdings.averageCost)*item.holdings.quantity;const p=((item.metrics.price-item.holdings.averageCost)/item.holdings.averageCost*100).toFixed(1);return React.createElement('div',{style:{fontWeight:500,color:g>=0?'#1D9E75':'#A32D2D',fontSize:14}},`含み損益: ${g>=0?'+':''}${Math.round(g).toLocaleString('ja-JP')}円 (${p}%)`);})())),
+    tab==='rules'&&React.createElement('div',null,
+      React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:6}},`関連ルール ${itemRules.length}件`),
+      itemRules.map(rule=>React.createElement('div',{key:rule.id,style:{...S.sub,marginBottom:5}},
+        React.createElement('div',{style:{display:'flex',justifyContent:'space-between'}},React.createElement('span',{style:{fontWeight:500,fontSize:12}},rule.name),React.createElement(SevBadge,{severity:rule.severity})),
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginTop:3}},`${rule.field} ${rule.operator} ${rule.threshold}`))),
+      itemRules.length===0&&React.createElement(EmptyState,{msg:'関連ルールなし'})));
+}
+
+function RecommendTab({items,marketMode,onModeChange}){
+  const [selItem,setSelItem]=useState(null);
+  const avg=useMemo(()=>avgMarketChange(items),[items]);
+  const mode=useMemo(()=>effectiveMode(marketMode,items),[marketMode,items]);
+  const nc=useMemo(()=>ncCandidates(items),[items]);
+  const hs=useMemo(()=>highShareCandidates(items),[items]);
+  const dip=useMemo(()=>dipCandidates(items,mode),[items,mode]);
+  const ai=useMemo(()=>aiRecs(items,mode),[items,mode]);
+  function RecSection({title,cands,badgeColor}){
+    return React.createElement(Card,{title},cands.length?cands.map(c=>React.createElement('div',{key:c.item.id,onClick:()=>setSelItem(c.item),style:{...S.sub,cursor:'pointer',background:selItem?.id===c.item.id?'var(--color-background-info)':undefined}},
+      React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center'}},
+        React.createElement('div',null,React.createElement('span',{style:{fontWeight:500}},c.item.ticker),React.createElement('span',{style:{color:'var(--color-text-secondary)',marginLeft:6,fontSize:11}},c.item.companyName),c.score!=null&&React.createElement(Badge,{color:badgeColor||'blue'},`${c.score}pt`)),
+        React.createElement(StatusBadge,{status:c.item.status})),
+      React.createElement('div',{style:{fontSize:10,color:'var(--color-text-tertiary)',marginTop:3}},c.reason))):React.createElement(EmptyState,{msg:'該当候補なし'}));
+  }
+  const logics=[
+    {t:'ネットキャッシュ候補',d:`NC比率≥${NC_RULES.netCashRatio}% / PBR≤${NC_RULES.pbr} / 配当≥${NC_RULES.dividendYield}%`},
+    {t:'高シェア/ニッチトップ',d:'タグ「高シェア」または「ニッチトップ」保有'},
+    {t:'市場下落時の逆張り',d:'dipモード / 前日比≤-1.5% / 買値±8%以内'},
+    {t:'AI風総合推薦',d:'配当4%・PBR0.8・NC25%・高シェア・逆張り・買値接近を加点。保有-10pt。上位10件'},
+  ];
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(RecSection,{title:'ネットキャッシュ候補',cands:nc,badgeColor:'teal'}),
+      React.createElement(RecSection,{title:'高シェア / ニッチトップ候補',cands:hs,badgeColor:'blue'}),
+      React.createElement(RecSection,{title:'市場下落時に拾う候補',cands:dip,badgeColor:'amber'}),
+      React.createElement(RecSection,{title:'AI風 総合おすすめ',cands:ai,badgeColor:'teal'})),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'市場モード'},
+        React.createElement('div',{style:{display:'flex',gap:5,marginBottom:8}},['auto','normal','dip'].map(m=>React.createElement('button',{key:m,style:btn(marketMode===m?'primary':'default'),onClick:()=>onModeChange(m)},{auto:'自動',normal:'通常',dip:'下落'}[m]))),
+        React.createElement('div',{style:{fontSize:12,marginBottom:5}},React.createElement('span',{style:{color:'var(--color-text-secondary)'}},'現在のモード: '),React.createElement(Badge,{color:mode==='dip'?'red':'blue'},mode==='dip'?'下落モード':'通常モード')),
+        React.createElement('div',{style:{fontSize:12,color:'var(--color-text-secondary)'}},'平均前日比: ',React.createElement(ChangeText,{value:avg}),React.createElement('span',{style:{fontSize:10,marginLeft:4}},`(閾値 ${MARKET_DIP_THRESHOLD}%)`))),
+      selItem&&React.createElement(Card,{title:`${selItem.ticker} 詳細`},
+        [['現値',fmt.price(selItem.metrics?.price)],['前日比',React.createElement(ChangeText,{value:selItem.metrics?.changePercent})],['PBR',fmt.n2(selItem.metrics?.pbr)],['配当利回り',fmt.pct(selItem.metrics?.dividendYield)],['NC比率',selItem.fundamentals?.netCashRatio!=null?`${selItem.fundamentals.netCashRatio}%`:'-'],['スコア',calcScore(selItem)],['タグ',React.createElement('div',{style:{display:'flex',gap:3,flexWrap:'wrap'}},(selItem.tags||[]).map(t=>React.createElement(Badge,{key:t,color:'gray'},t)))]].map(([k,v])=>
+          React.createElement('div',{key:k,style:{display:'grid',gridTemplateColumns:'90px 1fr',gap:4,fontSize:12,marginBottom:4}},React.createElement('span',{style:{color:'var(--color-text-secondary)'}},k),React.createElement('span',null,v)))),
+      React.createElement(Card,{title:'ロジック説明'},logics.map(l=>React.createElement('div',{key:l.t,style:{...S.sub,marginBottom:5}},React.createElement('div',{style:{fontWeight:500,fontSize:11,marginBottom:2}},l.t),React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},l.d)))))});
+}
+
+function CompareTab({items}){
+  const [selIds,setSelIds]=useState([]);
+  const [search,setSearch]=useState('');
+  const MAX=4;
+  const filtered=items.filter(i=>!search||i.ticker.includes(search)||i.companyName.includes(search));
+  function toggle(id){setSelIds(ids=>ids.includes(id)?ids.filter(i=>i!==id):ids.length<MAX?[...ids,id]:ids);}
+  const cmpItems=selIds.map(id=>items.find(i=>i.id===id)).filter(Boolean);
+  const fields=[
+    ['現値',i=>fmt.price(i.metrics?.price)],['前日比',i=>React.createElement(ChangeText,{value:i.metrics?.changePercent})],
+    ['PER',i=>fmt.n2(i.metrics?.per)],['PBR',i=>fmt.n2(i.metrics?.pbr)],['配当利回り',i=>fmt.pct(i.metrics?.dividendYield)],
+    ['スコア',i=>React.createElement(ScoreBar,{score:calcScore(i)})],['自己資本比率',i=>i.fundamentals?.equityRatio!=null?`${i.fundamentals.equityRatio}%`:'-'],
+    ['配当性向',i=>i.fundamentals?.payoutRatio!=null?`${i.fundamentals.payoutRatio}%`:'-'],['DOE',i=>i.fundamentals?.doe!=null?`${i.fundamentals.doe}%`:'-'],
+    ['NC比率',i=>i.fundamentals?.netCashRatio!=null?`${i.fundamentals.netCashRatio}%`:'-'],['状態',i=>React.createElement(StatusBadge,{status:i.status})],
+    ['口座',i=>acctLbl[i.accountType]||i.accountType],['想定買値',i=>fmt.price(i.targetBuyPrice)],['目標配分',i=>i.targetAllocation!=null?`${i.targetAllocation}%`:'-'],
+  ];
+  const sugg=[...items].filter(i=>!selIds.includes(i.id)).sort((a,b)=>calcScore(b)-calcScore(a)).slice(0,4);
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,null,
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:6}},`最大${MAX}銘柄比較 (${selIds.length}件選択中)`),
+        React.createElement('input',{style:{...S.inp,marginBottom:8},placeholder:'銘柄検索',value:search,onChange:e=>setSearch(e.target.value)}),
+        React.createElement('div',{style:{display:'flex',gap:4,flexWrap:'wrap',marginBottom:12}},
+          filtered.map(item=>{const isSel=selIds.includes(item.id);return React.createElement('button',{key:item.id,style:{...btn(isSel?'primary':'default'),fontSize:11},onClick:()=>toggle(item.id),disabled:!isSel&&selIds.length>=MAX},`${item.ticker} ${item.companyName.slice(0,5)}`)})),
+        cmpItems.length>0?React.createElement('div',{style:{overflowX:'auto'}},
+          React.createElement('table',{style:{width:'100%',borderCollapse:'collapse',tableLayout:'fixed'}},
+            React.createElement('thead',null,React.createElement('tr',null,
+              React.createElement('th',{style:{...S.th,width:90}},'指標'),
+              cmpItems.map(item=>React.createElement('th',{key:item.id,style:{...S.th,minWidth:90}},React.createElement('div',null,item.ticker),React.createElement('div',{style:{fontSize:9,fontWeight:400,color:'var(--color-text-tertiary)'}},item.companyName.slice(0,8)))))),
+            React.createElement('tbody',null,fields.map(([label,fn])=>
+              React.createElement('tr',{key:label},React.createElement('td',{style:{...S.td,fontSize:10,color:'var(--color-text-secondary)',whiteSpace:'nowrap'}},label),
+                cmpItems.map(item=>React.createElement('td',{key:item.id,style:S.td},fn(item)))))))):React.createElement(EmptyState,{msg:'上のボタンから比較銘柄を選択'}))),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'指標の見方'},
+        [['PBR','1未満でバリュー。0.5以下はディープバリュー'],['NC比率','25%超で財務安全。50%超はキャッシュリッチ'],['DOE','配当安定性指標。3%超が目安'],['配当性向','50%以下が持続性高。75%超は要注意'],['自己資本比率','60%超で財務堅固']].map(([k,v])=>
+          React.createElement('div',{key:k,style:{...S.sub,marginBottom:5}},React.createElement('div',{style:{fontWeight:500,fontSize:11,marginBottom:2}},k),React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},v)))),
+      React.createElement(Card,{title:'比較候補サジェスト'},
+        sugg.map(s=>React.createElement('div',{key:s.id,style:{...S.sub,display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}},
+          React.createElement('div',null,React.createElement('span',{style:{fontWeight:500,fontSize:12}},s.ticker),React.createElement('span',{style:{color:'var(--color-text-secondary)',fontSize:11,marginLeft:5}},s.companyName.slice(0,8))),
+          React.createElement('button',{style:{...btn('primary'),fontSize:10,padding:'3px 8px'},onClick:()=>toggle(s.id),disabled:selIds.length>=MAX},'+ 追加')))))});
+}
+
+function AlertsTab({notifs,alertRules,onNotifsChange,onRulesChange,logs}){
+  const [showForm,setShowForm]=useState(false);
+  const [nr,setNr]=useState({name:'',scopeType:'all',scopeValue:'',field:'changePercent',operator:'<=',threshold:-3,thresholdMode:'fixed',severity:'high',enabled:true,cooldownHours:24,channelInApp:true,channelEmail:false});
+  const unread=notifs.filter(n=>!n.read).length;
+  const fields=['price','changePercent','per','pbr','dividendYield','netCashRatio','equityRatio','doe','score'];
+  function addRule(){
+    if(!nr.name)return;
+    onRulesChange([...alertRules,{...nr,id:`rule_${Date.now()}`,logicalGroup:'',lastTriggeredAt:null}]);
+    setNr({name:'',scopeType:'all',scopeValue:'',field:'changePercent',operator:'<=',threshold:-3,thresholdMode:'fixed',severity:'high',enabled:true,cooldownHours:24,channelInApp:true,channelEmail:false});
+    setShowForm(false);
+  }
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,{title:`通知履歴 (未読 ${unread}件)`},
+        React.createElement('div',{style:{display:'flex',gap:5,marginBottom:8}},
+          React.createElement('button',{style:btn(),onClick:()=>onNotifsChange(notifs.map(n=>({...n,read:true})))},'全て既読'),
+          React.createElement('button',{style:btn('danger'),onClick:()=>onNotifsChange([])},'全削除')),
+        notifs.length>0?notifs.slice(0,20).map(n=>React.createElement('div',{key:n.id,style:{...S.sub,background:n.read?undefined:'var(--color-background-info)',borderLeft:n.read?undefined:'2px solid var(--color-border-info)',marginBottom:5}},
+          React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:3}},
+            React.createElement('div',{style:{display:'flex',gap:5,alignItems:'center'}},React.createElement(SevBadge,{severity:n.severity}),React.createElement('span',{style:{fontWeight:500,fontSize:12}},`${n.ticker} ${n.companyName}`)),
+            React.createElement('div',{style:{display:'flex',gap:3}},
+              !n.read&&React.createElement('button',{style:{...btn(),fontSize:10,padding:'2px 7px'},onClick:()=>onNotifsChange(notifs.map(x=>x.id===n.id?{...x,read:true}:x))},'既読'),
+              React.createElement('button',{style:{...btn('danger'),fontSize:10,padding:'2px 7px'},onClick:()=>onNotifsChange(notifs.filter(x=>x.id!==n.id))},'削除'))),
+          React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)'}},`${n.ruleName} / ${n.field} ${n.operator} ${n.threshold} (現値: ${n.value?.toFixed(2)})`),
+          React.createElement('div',{style:{fontSize:10,color:'var(--color-text-tertiary)',marginTop:2}},new Date(n.triggeredAt).toLocaleString('ja-JP')))):React.createElement(EmptyState,{msg:'通知履歴なし'})),
+      React.createElement(Card,{title:'通知ルール'},
+        React.createElement('button',{style:{...btn('primary'),marginBottom:8,fontSize:12},onClick:()=>setShowForm(!showForm)},'+ ルール追加'),
+        showForm&&React.createElement('div',{style:{...S.sub,background:'var(--color-background-info)',marginBottom:10}},
+          React.createElement(FieldRow,{label:'ルール名'},React.createElement('input',{style:S.inp,value:nr.name,onChange:e=>setNr({...nr,name:e.target.value})})),
+          React.createElement(FieldRow,{label:'対象'},React.createElement('select',{style:S.sel,value:nr.scopeType,onChange:e=>setNr({...nr,scopeType:e.target.value})},React.createElement('option',{value:'all'},'全銘柄'),React.createElement('option',{value:'tag'},'タグ指定'))),
+          React.createElement(FieldRow,{label:'フィールド'},React.createElement('select',{style:S.sel,value:nr.field,onChange:e=>setNr({...nr,field:e.target.value})},fields.map(f=>React.createElement('option',{key:f,value:f},f)))),
+          React.createElement(FieldRow,{label:'条件'},React.createElement('div',{style:{display:'flex',gap:4}},
+            React.createElement('select',{style:{...S.sel,width:60},value:nr.operator,onChange:e=>setNr({...nr,operator:e.target.value})},OPERATOR_OPTIONS.map(o=>React.createElement('option',{key:o,value:o},o))),
+            React.createElement('input',{style:S.inp,type:'number',value:nr.threshold,onChange:e=>setNr({...nr,threshold:+e.target.value})}))),
+          React.createElement(FieldRow,{label:'重要度'},React.createElement('select',{style:S.sel,value:nr.severity,onChange:e=>setNr({...nr,severity:e.target.value})},SEVERITY_OPTIONS.map(s=>React.createElement('option',{key:s,value:s},sevLbl[s]||s)))),
+          React.createElement(FieldRow,{label:'クールダウン(h)'},React.createElement('input',{style:S.inp,type:'number',value:nr.cooldownHours,onChange:e=>setNr({...nr,cooldownHours:+e.target.value})})),
+          React.createElement('div',{style:{display:'flex',gap:5,marginTop:8}},React.createElement('button',{style:btn('primary'),onClick:addRule},'追加'),React.createElement('button',{style:btn(),onClick:()=>setShowForm(false)},'キャンセル'))),
+        alertRules.map(rule=>React.createElement('div',{key:rule.id,style:{...S.sub,marginBottom:5}},
+          React.createElement('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center'}},
+            React.createElement('div',{style:{display:'flex',gap:4,alignItems:'center'}},React.createElement('span',{style:{fontWeight:500,fontSize:12}},rule.name),React.createElement(SevBadge,{severity:rule.severity}),React.createElement(Badge,{color:rule.enabled?'green':'gray'},rule.enabled?'ON':'OFF')),
+            React.createElement('div',{style:{display:'flex',gap:3}},
+              React.createElement('button',{style:{...btn(),fontSize:10,padding:'2px 7px'},onClick:()=>onRulesChange(alertRules.map(r=>r.id===rule.id?{...r,enabled:!r.enabled}:r))},rule.enabled?'無効':'有効'),
+              React.createElement('button',{style:{...btn('danger'),fontSize:10,padding:'2px 7px'},onClick:()=>{if(confirm('削除?'))onRulesChange(alertRules.filter(r=>r.id!==rule.id));}},'削除'))),
+          React.createElement('div',{style:{fontSize:10,color:'var(--color-text-secondary)',marginTop:3}},`${rule.field} ${rule.operator} ${rule.threshold} / CD:${rule.cooldownHours}h`))))),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'ジョブログ'},
+        logs.length>0?logs.slice(0,15).map(log=>React.createElement('div',{key:log.id,style:{padding:'5px 0',borderBottom:'0.5px solid var(--color-border-tertiary)'}},
+          React.createElement('div',{style:{display:'flex',gap:5,alignItems:'center',marginBottom:2}},React.createElement(Badge,{color:log.type==='warning'?'amber':log.type==='error'?'red':'gray'},log.type),React.createElement('span',{style:{fontSize:10,color:'var(--color-text-tertiary)'}},new Date(log.timestamp).toLocaleString('ja-JP'))),
+          React.createElement('div',{style:{color:'var(--color-text-primary)',fontSize:11}},log.message))):React.createElement(EmptyState,{msg:'ログなし'})),
+      React.createElement(Card,{title:'ルール評価について'},
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',lineHeight:1.8}},'ルール変更・銘柄データ更新時に自動評価。クールダウン期間内は重複抑制。',
+          React.createElement('div',{style:{marginTop:8,fontWeight:500,color:'var(--color-text-primary)'}},'将来の拡張ポイント'),
+          React.createElement('ul',{style:{paddingLeft:14,marginTop:4,fontSize:10}},['AND/OR複合条件','メール・LINE通知','サーバーサイドバッチ'].map(t=>React.createElement('li',{key:t},t))))))});
+}
+
+function CSVTab({items,onItemsChange,onLog}){
+  const [input,setInput]=useState('');
+  const [result,setResult]=useState(null);
+  const [preview,setPreview]=useState('');
+  const [mode,setMode]=useState('merge');
+  const sample='ticker,companyName,status,accountType,price,dividendYield,pbr,per,netCashRatio\n8593,三菱HCキャピタル,watch,tokutei,850,5.2,0.75,8.5,12\n3405,クラレ,watch,nisa,1600,3.8,0.85,11.2,18';
+  function doParse(){setResult(parseCSV(input));}
+  function doImport(){
+    if(!result?.data.length)return;
+    const newItems=result.data.map(csvToItem);
+    let updated;
+    if(mode==='replace'){updated=newItems;}
+    else{const tickers=items.map(i=>i.ticker);const toAdd=newItems.filter(i=>!tickers.includes(i.ticker));const toUpd=newItems.filter(i=>tickers.includes(i.ticker));updated=items.map(e=>{const m=toUpd.find(u=>u.ticker===e.ticker);return m?{...e,...m,id:e.id}:e;});updated=[...updated,...toAdd];}
+    onItemsChange(updated);
+    onLog({id:`log_${Date.now()}`,type:'info',message:`CSV取込完了: ${newItems.length}件 (${mode})`,timestamp:Date.now()});
+    setInput('');setResult(null);
+  }
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,{title:'CSV取込'},
+        React.createElement('div',{style:{display:'flex',gap:5,marginBottom:8}},
+          React.createElement('select',{style:S.sel,value:mode,onChange:e=>setMode(e.target.value)},
+            React.createElement('option',{value:'merge'},'マージ（既存更新+新規追加）'),
+            React.createElement('option',{value:'replace'},'置換（全件入れ替え）'))),
+        React.createElement('textarea',{style:{...S.inp,minHeight:140,resize:'vertical',fontFamily:'var(--font-mono)',fontSize:10},placeholder:`CSVをペーストしてください\n\n${sample}`,value:input,onChange:e=>setInput(e.target.value)}),
+        React.createElement('div',{style:{display:'flex',gap:5,marginTop:6}},
+          React.createElement('button',{style:btn('primary'),onClick:doParse,disabled:!input.trim()},'パース確認'),
+          React.createElement('button',{style:btn(),onClick:()=>setInput(sample)},'サンプル挿入')),
+        result&&React.createElement('div',{style:{marginTop:10}},
+          result.errors.length>0&&React.createElement('div',{style:{...S.sub,background:'var(--color-background-danger)',marginBottom:6}},
+            React.createElement('div',{style:{fontWeight:500,color:'var(--color-text-danger)',marginBottom:3}},'エラー'),
+            result.errors.map((e,i)=>React.createElement('div',{key:i,style:{fontSize:11,color:'var(--color-text-danger)'}},e))),
+          React.createElement('div',{style:{...S.sub,background:'var(--color-background-success)'}},(()=>{const ok=result.errors.length===0;return React.createElement('div',{style:{fontWeight:500,color:ok?'var(--color-text-success)':'var(--color-text-secondary)',marginBottom:3}},`パース: ${result.data.length}件`);})(),
+            result.data.slice(0,3).map((r,i)=>React.createElement('div',{key:i,style:{fontSize:11,color:'var(--color-text-secondary)'}},`${r.ticker} ${r.companyName}`)),
+            result.data.length>3&&React.createElement('div',{style:{fontSize:10,color:'var(--color-text-tertiary)'}},`...他${result.data.length-3}件`)),
+          React.createElement('button',{style:{...btn('primary'),marginTop:6},onClick:doImport,disabled:!result.data.length||result.errors.length>0},`取込実行 (${result.data.length}件)`)))),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'CSV出力'},
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:8}},`${items.length}件のデータを出力`),
+        React.createElement('div',{style:{display:'flex',gap:5,marginBottom:8}},
+          React.createElement('button',{style:btn(),onClick:()=>setPreview(exportCSV(items))},'プレビュー'),
+          React.createElement('button',{style:btn('primary'),onClick:()=>{const csv=exportCSV(items);const blob=new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`watchlist_${new Date().toISOString().slice(0,10)}.csv`;a.click();URL.revokeObjectURL(url);}},'ダウンロード')),
+        preview&&React.createElement('textarea',{style:{...S.inp,minHeight:180,resize:'vertical',fontFamily:'var(--font-mono)',fontSize:9},value:preview,readOnly:true})),
+      React.createElement(Card,{title:'フォーマット仕様'},
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)'}},
+          React.createElement('div',{style:{fontWeight:500,color:'var(--color-text-primary)',marginBottom:5}},'必須'),
+          React.createElement('div',{style:{...S.sub,marginBottom:8}},React.createElement('code',{style:{fontFamily:'var(--font-mono)',fontSize:10}},'ticker'),' — 証券コード'),
+          React.createElement('div',{style:{fontWeight:500,color:'var(--color-text-primary)',marginBottom:5}},'推奨フィールド'),
+          React.createElement('div',{style:{display:'flex',flexWrap:'wrap',gap:3}},['companyName','status','price','dividendYield','pbr','per','netCashRatio','equityRatio','doe','tags'].map(f=>React.createElement('code',{key:f,style:{fontFamily:'var(--font-mono)',fontSize:10,...S.sub,padding:'2px 6px',marginBottom:0}},f))),
+          React.createElement('div',{style:{marginTop:6,fontSize:10,color:'var(--color-text-tertiary)'}},'※ tagsはセミコロン(;)区切り'))))});
+}
+
+function SettingsTab({weights,onWeights,memo,onMemo}){
+  const [local,setLocal]=useState(weights);
+  const total=Object.values(local).reduce((a,b)=>a+b,0);
+  const lbls={dividendYield:'配当利回り',pbr:'PBR（割安度）',netCashRatio:'NC比率',doe:'DOE',changePercent:'前日比（逆張り）',equityRatio:'自己資本比率'};
+  return React.createElement(TwoCol,{
+    left:React.createElement('div',null,
+      React.createElement(Card,{title:'スコア重み調整'},
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:10}},`合計: ${total}pt`),
+        Object.entries(local).map(([key,val])=>React.createElement('div',{key,style:{marginBottom:12}},
+          React.createElement('div',{style:{display:'flex',justifyContent:'space-between',fontSize:12,marginBottom:3}},React.createElement('span',null,lbls[key]||key),React.createElement('span',{style:{fontWeight:500}},`${val}pt (${total?Math.round(val/total*100):0}%)`)),
+          React.createElement('input',{type:'range',min:0,max:50,step:5,value:val,style:{width:'100%',accentColor:'#378ADD'},onChange:e=>setLocal({...local,[key]:+e.target.value})}))),
+        React.createElement('div',{style:{display:'flex',gap:5,marginTop:8}},
+          React.createElement('button',{style:btn('primary'),onClick:()=>onWeights(local)},'保存'),
+          React.createElement('button',{style:btn(),onClick:()=>setLocal(DEFAULT_SCORE_WEIGHTS)},'デフォルト')))),
+    right:React.createElement('div',null,
+      React.createElement(Card,{title:'運用メモ'},React.createElement('textarea',{style:{...S.inp,minHeight:180,resize:'vertical'},placeholder:'投資方針・運用上の注意事項など...',value:memo,onChange:e=>onMemo(e.target.value)})),
+      React.createElement(Card,{title:'データ管理'},
+        React.createElement('div',{style:{fontSize:11,color:'var(--color-text-secondary)',marginBottom:8}},'データはブラウザのlocalStorageに保存されています'),
+        React.createElement('button',{style:btn('danger'),onClick:()=>{if(confirm('全データを初期化しますか？（元に戻せません）')){localStorage.removeItem(LS_KEY);location.reload();}}},'データ初期化')))});
+}
+
+const TABS=[{id:'home',l:'ホーム'},{id:'watchlist',l:'ウォッチ一覧'},{id:'recommend',l:'おすすめ'},{id:'compare',l:'比較'},{id:'alerts',l:'通知'},{id:'csv',l:'CSV'},{id:'settings',l:'設定'}];
+function loadLS(){try{const r=localStorage.getItem(LS_KEY);return r?JSON.parse(r):null;}catch{return null;}}
+function saveLS(state){try{localStorage.setItem(LS_KEY,JSON.stringify(state));}catch{}}
+
+function App(){
+  const saved=loadLS();
+  const [tab,setTab]=useState('home');
+  const [items,setItems]=useState(saved?.items||SAMPLE_ITEMS);
+  const [rules,setRules]=useState(saved?.rules||SAMPLE_RULES);
+  const [notifs,setNotifs]=useState(saved?.notifs||[]);
+  const [logs,setLogs]=useState(saved?.logs||SAMPLE_LOGS);
+  const [weights,setWeights]=useState(saved?.weights||DEFAULT_SCORE_WEIGHTS);
+  const [mktMode,setMktMode]=useState(saved?.mktMode||'auto');
+  const [memo,setMemo]=useState(saved?.memo||'');
+  const scoredItems=useMemo(()=>items.map(i=>({...i,metrics:{...i.metrics,score:calcScore(i,weights)}})),[items,weights]);
+  useEffect(()=>{saveLS({items,rules,notifs,logs,weights,mktMode,memo});},[items,rules,notifs,logs,weights,mktMode,memo]);
+  function addLog(log){setLogs(prev=>[log,...prev].slice(0,50));}
+  function handleItems(newItems){
+    setItems(newItems);
+    const evts=evalRules(rules,newItems);
+    if(evts.length){setNotifs(prev=>[...evts,...prev]);setRules(prev=>prev.map(r=>evts.some(e=>e.ruleId===r.id)?{...r,lastTriggeredAt:Date.now()}:r));addLog({id:`log_${Date.now()}`,type:'warning',message:`ルール評価: ${evts.length}件のアラート`,timestamp:Date.now()});}
+    addLog({id:`log_${Date.now()-1}`,type:'info',message:`銘柄データ更新: ${newItems.length}件`,timestamp:Date.now()-1});
+  }
+  return React.createElement('div',{style:{maxWidth:1100,margin:'0 auto',padding:'0 12px 40px',fontFamily:'var(--font-sans)'}},
+    React.createElement('div',{style:{paddingTop:14,borderBottom:'0.5px solid var(--color-border-tertiary)',marginBottom:0}},
+      React.createElement('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:10}},
+        React.createElement('span',{style:{fontWeight:500,fontSize:15,color:'var(--color-text-primary)'}},'日本株ウォッチリスト'),
+        React.createElement(Badge,{color:'gray'},'ローカル版')),
+      React.createElement('div',{style:{display:'flex',gap:1,overflowX:'auto'}},
+        TABS.map(t=>{const isA=t.id===tab;const hasAlert=t.id==='alerts'&&notifs.filter(n=>!n.read).length>0;
+          return React.createElement('button',{key:t.id,style:{padding:'6px 13px',border:'none',background:isA?'var(--color-background-primary)':'transparent',borderTop:isA?'2px solid #378ADD':'2px solid transparent',borderRadius:'var(--border-radius-md) var(--border-radius-md) 0 0',cursor:'pointer',fontSize:12,fontWeight:isA?500:400,color:isA?'#378ADD':'var(--color-text-secondary)',position:'relative',whiteSpace:'nowrap'},onClick:()=>setTab(t.id)},t.l,hasAlert&&React.createElement('span',{style:{position:'absolute',top:3,right:3,width:5,height:5,borderRadius:'50%',background:'#E24B4A'}}))}))),
+    React.createElement('div',{style:{paddingTop:14}},
+      React.createElement(SummaryBar,{items:scoredItems,notifs}),
+      tab==='home'&&React.createElement(HomeTab,{items:scoredItems,notifs,logs,onTabChange:setTab}),
+      tab==='watchlist'&&React.createElement(WatchlistTab,{items:scoredItems,alertRules:rules,onItemsChange:handleItems,onRulesChange:setRules}),
+      tab==='recommend'&&React.createElement(RecommendTab,{items:scoredItems,marketMode:mktMode,onModeChange:setMktMode}),
+      tab==='compare'&&React.createElement(CompareTab,{items:scoredItems}),
+      tab==='alerts'&&React.createElement(AlertsTab,{notifs,alertRules:rules,onNotifsChange:setNotifs,onRulesChange:setRules,logs}),
+      tab==='csv'&&React.createElement(CSVTab,{items,onItemsChange:handleItems,onLog:addLog}),
+      tab==='settings'&&React.createElement(SettingsTab,{weights,onWeights:setWeights,memo,onMemo:setMemo})));
+}
+
+const root=ReactDOM.createRoot(document.getElementById('app-root'));
+root.render(React.createElement(App));
+</script>
+</body>
+</html>
